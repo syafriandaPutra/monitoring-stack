@@ -1,0 +1,36 @@
+---
+# Rollback / bersih-bersih:  ./deploy.sh cleanup   (atau: ansible-playbook cleanup.yml)
+- name: Hapus stack di host monitor
+  hosts: monitor
+  become: true
+  gather_facts: false
+  tasks:
+    - name: docker compose down -v (hapus container + volume data)
+      ansible.builtin.command: docker compose down -v
+      args:
+        chdir: "{{ stack_dir }}"
+        removes: "{{ stack_dir }}/docker-compose.yml"
+    - name: Hapus folder stack
+      ansible.builtin.file:
+        path: "{{ stack_dir }}"
+        state: absent
+
+- name: Hapus node_exporter yang dipasang oleh stack ini saja
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Cek penanda
+      ansible.builtin.stat:
+        path: /etc/monitoring-stack.node-exporter
+      register: marker
+    - name: Uninstall prometheus-node-exporter
+      ansible.builtin.apt:
+        name: prometheus-node-exporter
+        state: absent
+        purge: true
+      when: marker.stat.exists
+    - name: Hapus penanda
+      ansible.builtin.file:
+        path: /etc/monitoring-stack.node-exporter
+        state: absent

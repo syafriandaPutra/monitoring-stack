@@ -1,0 +1,53 @@
+groups:
+  - name: lab-node
+    rules:
+      - alert: InstanceDown
+        expr: up{job!="ceph"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }} ({{ $labels.job }}) tidak bisa di-scrape"
+      - alert: HighCpu
+        expr: 100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 90
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "CPU {{ $labels.instance }} > 90%"
+      - alert: LowMemory
+        expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes * 100 < 10
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Memori tersedia {{ $labels.instance }} < 10%"
+      - alert: DiskAlmostFull
+        expr: (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}) * 100 < 15
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Disk {{ $labels.mountpoint }} di {{ $labels.instance }} sisa < 15%"
+  - name: lab-ceph
+    rules:
+      - alert: CephExporterDown
+        expr: sum(up{job="ceph"}) == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "Tidak ada mgr Ceph yang bisa di-scrape (port 9283)"
+      - alert: CephHealthWarn
+        expr: ceph_health_status == 1
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "Ceph HEALTH_WARN"
+      - alert: CephHealthError
+        expr: ceph_health_status == 2
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "Ceph HEALTH_ERR"
+      - alert: CephOsdDown
+        expr: ceph_osd_up == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "OSD {{ $labels.ceph_daemon }} down"

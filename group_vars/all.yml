@@ -1,0 +1,23 @@
+# ===== Variabel umum. Biasanya cukup ubah inventory.ini saja. =====
+ansible_user: student
+ansible_password: student          # password lab
+ansible_become_password: student
+ansible_ssh_common_args: "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+
+stack_dir: /opt/monitoring-stack
+scrape_interval: 15s
+retention: 7d
+
+# Port dipilih agar tidak bentrok dengan monitoring bawaan cephadm
+# (cephadm: grafana 3000, prometheus 9095, alertmanager 9093/9094, node-exporter 9100)
+grafana_port: 3030
+prometheus_port: 9090
+alertmanager_port: 9193
+grafana_admin_password: student
+
+# Dashboard dari grafana.com (id: nama file). Diunduh saat deploy.
+grafana_com_dashboards:
+  1860: node-exporter-full   # Node Exporter Full
+  2842: ceph-cluster         # Ceph - Cluster
+  5336: ceph-osd             # Ceph - OSD (Single)
+  5342: ceph-pools           # Ceph - Pools

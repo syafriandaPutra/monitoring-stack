@@ -1,0 +1,159 @@
+---
+# Deploy monitoring stack sekali jalan:  ./deploy.sh   (atau: ansible-playbook site.yml)
+
+- name: 1. Pasang node_exporter di semua host (lewati jika port 9100 sudah dipakai, mis. oleh cephadm)
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Cek apakah port 9100 sudah dipakai
+      ansible.builtin.shell: ss -ltnH 'sport = :9100' | wc -l
+      register: port9100
+      changed_when: false
+
+    - name: Install prometheus-node-exporter (paket Ubuntu)
+      ansible.builtin.apt:
+        name: prometheus-node-exporter
+        state: present
+        update_cache: true
+      when: port9100.stdout | int == 0
+      register: ne_install
+
+    - name: Tandai bahwa node_exporter dipasang oleh stack ini (untuk cleanup)
+      ansible.builtin.file:
+        path: /etc/monitoring-stack.node-exporter
+        state: touch
+        mode: "0644"
+      when: ne_install is changed
+
+    - name: Pastikan service node_exporter jalan
+      ansible.builtin.service:
+        name: prometheus-node-exporter
+        state: started
+        enabled: true
+      when: port9100.stdout | int == 0
+
+- name: 2. Aktifkan Ceph mgr prometheus module (port 9283)
+  hosts: ceph[0]
+  become: true
+  gather_facts: false
+  tasks:
+    - name: ceph mgr module enable prometheus
+      ansible.builtin.shell: |
+        if command -v ceph >/dev/null 2>&1; then
+          ceph mgr module enable prometheus
+        else
+          cephadm shell -- ceph mgr module enable prometheus
+        fi
+      changed_when: false
+      failed_when: false
+      register: ceph_mod
+
+    - name: Info hasil
+      ansible.builtin.debug:
+        msg: "{{ 'OK: prometheus module aktif' if ceph_mod.rc == 0 else 'GAGAL mengaktifkan module (cek cluster ceph): ' ~ ceph_mod.stderr }}"
+
+- name: 3. Deploy Prometheus + Alertmanager + Grafana di host monitor
+  hosts: monitor
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Cek docker
+      ansible.builtin.shell: command -v docker
+      register: has_docker
+      changed_when: false
+      failed_when: false
+
+    - name: Install docker.io + compose (jika docker belum ada)
+      ansible.builtin.apt:
+        name: [docker.io, docker-compose-v2]
+        state: present
+        update_cache: true
+      when: has_docker.rc != 0
+
+    - name: Cek docker compose
+      ansible.builtin.command: docker compose version
+      register: has_compose
+      changed_when: false
+      failed_when: false
+
+    - name: Install plugin compose (docker sudah ada, compose belum)
+      ansible.builtin.shell: apt-get update -qq && (apt-get install -y docker-compose-plugin || apt-get install -y docker-compose-v2)
+      when: has_compose.rc != 0
+
+    - name: Pastikan docker jalan
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Salin file stack
+      ansible.builtin.copy:
+        src: files/
+        dest: "{{ stack_dir }}/"
+        mode: preserve
+      notify: restart stack
+
+    - name: Buat prometheus.yml dari inventory
+      ansible.builtin.template:
+        src: templates/prometheus.yml.j2
+        dest: "{{ stack_dir }}/prometheus/prometheus.yml"
+        mode: "0644"
+      notify: restart stack
+
+    - name: Buat file .env (port & versi)
+      ansible.builtin.copy:
+        dest: "{{ stack_dir }}/.env"
+        mode: "0600"
+        content: |
+          GRAFANA_PORT={{ grafana_port }}
+          PROMETHEUS_PORT={{ prometheus_port }}
+          ALERTMANAGER_PORT={{ alertmanager_port }}
+          GRAFANA_ADMIN_PASSWORD={{ grafana_admin_password }}
+          RETENTION={{ retention }}
+      notify: restart stack
+
+    - name: Unduh dashboard dari grafana.com
+      ansible.builtin.get_url:
+        url: "https://grafana.com/api/dashboards/{{ item.key }}/revisions/latest/download"
+        dest: "{{ stack_dir }}/grafana/dashboards/{{ item.value }}.json"
+        mode: "0644"
+        timeout: 30
+      loop: "{{ grafana_com_dashboards | dict2items }}"
+      ignore_errors: true   # tanpa internet: dashboard Lab Overview bawaan tetap ada
+
+    - name: Arahkan variabel datasource dashboard ke Prometheus lokal
+      ansible.builtin.replace:
+        path: "{{ stack_dir }}/grafana/dashboards/{{ item.value }}.json"
+        regexp: '\$\{DS_[A-Za-z0-9_]+\}'
+        replace: prometheus
+      loop: "{{ grafana_com_dashboards | dict2items }}"
+      ignore_errors: true
+
+    - name: docker compose up -d
+      ansible.builtin.command: docker compose up -d
+      args:
+        chdir: "{{ stack_dir }}"
+      register: up
+      changed_when: "'Started' in up.stderr or 'Created' in up.stderr"
+
+    - name: Tunggu Grafana siap
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ grafana_port }}/api/health"
+      register: gf
+      until: gf.status == 200
+      retries: 30
+      delay: 3
+
+    - name: Selesai
+      ansible.builtin.debug:
+        msg:
+          - "Grafana      : http://{{ ansible_host | default(inventory_hostname) }}:{{ grafana_port }}  (admin / {{ grafana_admin_password }})"
+          - "Prometheus   : http://{{ ansible_host | default(inventory_hostname) }}:{{ prometheus_port }}/targets"
+          - "Alertmanager : http://{{ ansible_host | default(inventory_hostname) }}:{{ alertmanager_port }}"
+
+  handlers:
+    - name: restart stack
+      ansible.builtin.shell: docker compose up -d && docker compose restart
+      args:
+        chdir: "{{ stack_dir }}"

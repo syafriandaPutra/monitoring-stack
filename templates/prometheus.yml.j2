@@ -1,0 +1,36 @@
+# DIBUAT OTOMATIS oleh Ansible dari inventory.ini. Jangan edit manual di server.
+global:
+  scrape_interval: {{ scrape_interval }}
+  evaluation_interval: {{ scrape_interval }}
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: node
+    static_configs:
+{% for h in groups['all'] | unique %}
+      - targets: ["{{ hostvars[h].ansible_host | default(h) }}:9100"]
+        labels:
+          instance: "{{ h }}"
+          role: "{{ (hostvars[h].group_names | difference(['all', 'ungrouped'])) | join(',') }}"
+{% endfor %}
+{% if groups['ceph'] | default([]) | length > 0 %}
+
+  # Ceph mgr prometheus module. Hanya mgr AKTIF yang mengirim metrik; target mgr standby wajar tampil DOWN/kosong.
+  - job_name: ceph
+    honor_labels: true
+    static_configs:
+{% for h in groups['ceph'] %}
+      - targets: ["{{ hostvars[h].ansible_host | default(h) }}:9283"]
+{% endfor %}
+{% endif %}

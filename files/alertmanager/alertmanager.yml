@@ -1,0 +1,10 @@
+# Default: alert hanya tampil di UI Alertmanager (tidak dikirim ke luar).
+# Untuk kirim ke webhook/Telegram, tambah receiver baru lalu ganti route.receiver.
+route:
+  receiver: "null"
+  group_by: [alertname, instance]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+receivers:
+  - name: "null"
